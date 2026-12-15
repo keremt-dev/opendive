@@ -1,0 +1,7 @@
+uiautomation>=2.0.29
+openai>=3.0
+pynput>=1.8
+mss>=10.0
+pillow>=11.0
+python-dotenv>=1.0
+mcp>=2.3
