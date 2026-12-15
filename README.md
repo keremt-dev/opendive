@@ -117,3 +117,7 @@ Model süreleri sağlayıcı yüküne göre dalgalanır; birkaç kez çalıştı
 - **Yönetici yetkisi:** Yönetici olarak çalışan pencerelere girdi gönderilemez (UIPI).
 - **Pano:** Uzun metin panodan yapıştırılır. Panodaki önceki **metin** geri yüklenir, ama resim gibi diğer biçimler kaybolabilir. Bunu kapatmak için `OPENDIVE_PASTE_MIN=0` yapın.
 - **Henüz yok:** sesli komut, çoklu monitörde katman ince ayarı, uzun görevlerde plan ve hafıza, kurulum paketi.
+
+## Lisans
+
+[MIT](LICENSE)
