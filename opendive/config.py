@@ -19,6 +19,7 @@ class Settings:
     max_elements: int
     mouse_ms: int
     settle_ms: int
+    pixel_settle: bool
     paste_min: int
     hotkey: str
     log_dir: Path
@@ -35,6 +36,7 @@ def load_settings() -> Settings:
         max_elements=int(env("OPENDIVE_MAX_ELEMENTS", "250")),
         mouse_ms=int(env("OPENDIVE_MOUSE_MS", "80")),
         settle_ms=int(env("OPENDIVE_SETTLE_MS", "1500")),
+        pixel_settle=env("OPENDIVE_PIXEL_SETTLE", "1").strip().lower() not in ("0", "false", "no", ""),
         paste_min=int(env("OPENDIVE_PASTE_MIN", "12")),
         hotkey=env("OPENDIVE_HOTKEY", "<ctrl>+<alt>+<space>"),
         log_dir=Path(env("OPENDIVE_LOG_DIR", str(ROOT / "logs"))),

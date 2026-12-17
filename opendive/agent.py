@@ -3,8 +3,12 @@
 Latency tricks (each measured in the session log):
 - Streaming: tool calls run the moment their JSON is complete, while the model is
   still writing the next ones.
-- Adaptive settle: instead of a fixed pause, re-read the screen until two reads
-  match (the UI stopped changing). That read becomes the next observation.
+- Pixel settle: after acting, watch the screen with DXGI Desktop Duplication and
+  read UI Automation once the pixels held still for ~60 ms (idea from PandaDive by
+  AICodeKing). Falls back to re-reading UI Automation until two reads match.
+- Loop guard: the same actions on the same screen state again means no progress;
+  the model gets a note, then a warning, then the run stops (also from PandaDive,
+  keyed on the screen state here so legitimate repeats such as arrow keys pass).
 - Speculative finish: the model may call finish in the same turn as its last
   actions with verify_text; if that text is on screen afterwards we stop without
   another model round trip.
@@ -21,7 +25,7 @@ from typing import Callable
 
 import uiautomation as auto
 
-from . import screen, uia
+from . import screen, settle, uia
 from .config import Settings
 from .executor import ConfirmFn, Executor, OverlayLike
 from .guard import Aborted, Guard
@@ -70,6 +74,11 @@ How to work:
 
 OLD_OBSERVATION = "(older observation removed to save context)"
 NON_UI_TOOLS = {"finish", "screenshot"}
+LOOP_NOTE = ("Note: you just repeated actions you already tried on this exact screen state and nothing changed. "
+             "If the goal is already visible, call finish now. Otherwise try a different approach.")
+LOOP_WARNING = ("Warning: you have repeated the same actions on the same screen several times. Do NOT do them again. "
+                "Try a clearly different approach, or call finish with success=false explaining what blocked you.")
+LOOP_STOP = "Aynı adımlar aynı ekranda tekrar tekrar denendiği için durduruldu."
 
 
 @dataclass
@@ -159,6 +168,7 @@ class Agent:
         self.executor = Executor(self.guard, self.overlay, confirm or (lambda d, r: False), settings.mouse_ms,
                                  settings.paste_min)
         self.llm = LLM(settings)
+        self.frames = settle.watcher() if settings.pixel_settle else None
         self.on_event = on_event or (lambda text: None)
 
     def stop(self, reason: str = "durduruldu") -> None:
@@ -194,7 +204,7 @@ class Agent:
 
     def _settled_observation(self, before: int) -> uia.Observation:
         return uia.observe_settled(before, self.settings.settle_ms / 1000, self.guard.sleep,
-                                   self.settings.max_elements)
+                                   self.settings.max_elements, frames=self.frames)
 
     def _attach_screenshot(self, obs: uia.Observation) -> None:
         with self.overlay.hidden():
@@ -232,6 +242,8 @@ class Agent:
                 return
             self.on_event(f"• {args.get('intent') or name}")
             t_act = time.perf_counter()
+            if self.frames is not None and name not in NON_UI_TOOLS and not turn.actions:
+                self.frames.mark()  # frames painted before the first action are not its effect
             res = self.executor.execute(name, args, obs)
             turn.act_ms += (time.perf_counter() - t_act) * 1000
             turn.outputs[pos] = res.text
@@ -284,6 +296,9 @@ class Agent:
         messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT}]
         obs_indexes: list[int] = []
         nudged = False
+        tried: set[tuple] = set()  # (screen fingerprint, actions) pairs already executed
+        strikes = 0
+        loop_note = ""
         t0 = time.perf_counter()
         obs = self._observe()
         observe_ms = (time.perf_counter() - t0) * 1000
@@ -299,6 +314,9 @@ class Agent:
             text = obs.render()
             text = (f"TASK: {task}\n\nOBSERVATION:\n{text}" if step == 1
                     else f"OBSERVATION after your actions:\n{text}")
+            if loop_note:
+                text = f"{loop_note}\n\n{text}"
+                loop_note = ""
             content: list[dict] = [{"type": "text", "text": text}]
             if obs.screenshot_b64:
                 content.append({"type": "image_url",
@@ -308,7 +326,8 @@ class Agent:
                                           else OLD_OBSERVATION)
             obs_indexes.append(len(messages))
             messages.append({"role": "user", "content": content})
-            log.write("observe", step=step, ms=round(observe_ms), method=obs.method, elements=len(obs.elements),
+            log.write("observe", step=step, ms=round(observe_ms), method=obs.method, settle=obs.settle,
+                      elements=len(obs.elements),
                       window=obs.window.title if obs.window else None, screenshot=bool(obs.screenshot_b64),
                       text=text)
 
@@ -360,11 +379,38 @@ class Agent:
                 nudged = True
                 messages.append({"role": "user", "content": "Use the tools to act. Call finish when done."})
 
+            actions_key = _actions_key(turn) if turn.actions else ()
+            if actions_key:  # waiting on a loading screen is not a loop
+                attempt = (obs.fingerprint(), actions_key)
+                strikes = strikes + 1 if attempt in tried else 0
+                tried.add(attempt)
+                if strikes:
+                    log.write("loop", step=step, strikes=strikes)
+                    if strikes >= 3:
+                        return False, LOOP_STOP
+                    loop_note = LOOP_NOTE if strikes == 1 else LOOP_WARNING
+                    self.on_event("  ↳ tekrar eden adımlar fark edildi, modele uyarı gönderiliyor")
+
             want_shot = turn.want_shot
             obs = next_obs if next_obs is not None else self._observe()
             observe_ms = (time.perf_counter() - t_obs) * 1000
 
         return False, f"Adım sınırına ({self.settings.max_steps}) ulaşıldı, görev tamamlanamadı."
+
+
+def _actions_key(turn: Turn) -> tuple:
+    """The UI actions a turn executed, without the free-text fields that vary between retries."""
+    key = []
+    for pos, call in enumerate(turn.calls):
+        if call["name"] in NON_UI_TOOLS or call["name"] == "wait" or turn.outputs.get(pos, "").startswith("skipped"):
+            continue
+        try:
+            args = json.loads(call["args"] or "{}")
+        except json.JSONDecodeError:
+            args = {"raw": call["args"]}
+        args.pop("intent", None)
+        key.append((call["name"], json.dumps(args, sort_keys=True, ensure_ascii=False)))
+    return tuple(key)
 
 
 def _contains(obs: uia.Observation, text: str) -> bool:

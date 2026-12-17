@@ -99,6 +99,7 @@ class Observation:
     truncated: bool
     elapsed_ms: float
     method: str = "cache"
+    settle: str = ""  # how the wait before this read ended (stillness/timeout/uia)
     screenshot_b64: str | None = None
     shot_origin: tuple[int, int] = (0, 0)
     shot_scale: float = 1.0
@@ -351,12 +352,29 @@ def _walk_live(root_hwnd: int, budget: _Budget, max_depth: int = 40) -> list[Ele
 
 # ---------------------------------------------------------------------------
 def observe_settled(before: int, max_wait: float, sleep, max_elements: int = 250,
-                    min_unchanged: float = 0.3) -> Observation:
-    """Re-read the screen until two consecutive reads match (the UI stopped changing).
+                    min_unchanged: float = 0.3, frames=None) -> Observation:
+    """Wait for the UI to stop changing after an action, then read it.
 
-    `before` is the fingerprint seen before acting; if nothing changed yet we keep
-    watching for at least `min_unchanged` seconds. `sleep` may raise to abort.
+    Fast path (`frames`, a settle.FrameWatcher): watch the screen's pixels until they
+    hold still, then read UI Automation once. A second read follows only if the tree
+    still looks like it did before the action, since some apps update their
+    accessibility tree a little after they paint.
+
+    Fallback: re-read the screen until two consecutive reads match. `before` is the
+    fingerprint seen before acting; if nothing changed yet we keep watching for at
+    least `min_unchanged` seconds. `sleep` may raise to abort.
     """
+    if frames is not None:
+        fg = winapi.foreground_window()
+        if frames.covers(winapi.window_rect(fg) if fg else None):
+            outcome = frames.wait(sleep, maximum=min(0.5, max_wait))
+            if outcome != "unavailable":
+                obs = observe(max_elements=max_elements)
+                if obs.fingerprint() == before:
+                    sleep(0.05)
+                    obs = observe(max_elements=max_elements)
+                obs.settle = outcome
+                return obs
     start = time.monotonic()
     sleep(0.04)
     last = observe(max_elements=max_elements)
@@ -365,8 +383,10 @@ def observe_settled(before: int, max_wait: float, sleep, max_elements: int = 250
         current = observe(max_elements=max_elements)
         fp = current.fingerprint()
         if fp == last.fingerprint() and (fp != before or time.monotonic() - start >= min_unchanged):
+            current.settle = "uia"
             return current
         last = current
+    last.settle = "uia-timeout"
     return last
 
 

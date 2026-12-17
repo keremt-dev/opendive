@@ -29,7 +29,8 @@ winapi.set_dpi_awareness()
 import uiautomation as auto  # noqa: E402
 from mcp.server.mcpserver import Image, MCPServer  # noqa: E402
 
-from opendive import screen, uia  # noqa: E402
+from opendive import screen, settle, uia  # noqa: E402
+from opendive.agent import NON_UI_TOOLS  # noqa: E402
 from opendive.config import load_settings  # noqa: E402
 from opendive.executor import Executor  # noqa: E402
 from opendive.guard import Aborted, Guard  # noqa: E402
@@ -109,13 +110,16 @@ def _act(tool: str, args: dict) -> str:
     STATE.ensure_guard()
     obs = STATE.obs or uia.observe(max_elements=SETTINGS.max_elements)
     STATE.executor.begin_turn(obs)
+    frames = settle.watcher() if SETTINGS.pixel_settle else None
     try:
+        if frames is not None and tool not in NON_UI_TOOLS:
+            frames.mark()
         res = STATE.executor.execute(tool, args, obs)
         if res.text.startswith("ERROR"):  # nothing happened on screen: no need to wait for it to settle
             new = uia.observe(max_elements=SETTINGS.max_elements)
         else:
             new = uia.observe_settled(obs.fingerprint(), SETTINGS.settle_ms / 1000, STATE.guard.sleep,
-                                      SETTINGS.max_elements)
+                                      SETTINGS.max_elements, frames=frames)
     except Aborted as e:
         STATE.obs = None
         return f"STOPPED: {e}. The user took control; ask them before continuing."

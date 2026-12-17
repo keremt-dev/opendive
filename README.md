@@ -69,7 +69,9 @@ bench.py          tepki süresi ölçümü
 | **UIA CacheRequest**: tüm ağaç ve özellikler tek bir süreçler arası çağrıda, ekran dışı öğeler Windows tarafında elenir | Yoğun Electron penceresi 3,2 sn → **0,2 sn**; Not Defteri 0,47 → 0,12 sn |
 | **127.0.0.1** (localhost yerine) | Her model isteğinde **~2 sn** kazanç |
 | **Streaming**: araç çağrısı JSON'u tamamlanır tamamlanmaz uygulanır | Model hâlâ yazarken eylem başlar; akışlı istek bu proxy'de akışsızdan ~2 kat hızlı |
-| **Uyarlamalı bekleme**: sabit bekleme yerine iki ardışık okuma aynı olunca devam | Hızlı ekranlarda ~0,3 sn, yavaş yüklenenlerde 1,5 sn'ye kadar bekler |
+| **Piksel tabanlı bekleme** (DXGI Desktop Duplication, PandaDive'dan uyarlandı): eylemden sonra ekran ~60 ms kıpırdamayınca UI ağacı **bir kez** okunur. Yeni kare yokken yoklama ~0,2 ms sürer. Ekran duplication desteklemiyorsa ya da pencere birincil ekranda değilse aşağıdaki yönteme düşer | Eylem sonrası bekleme + okuma: Not Defteri ortanca **463 → 270 ms**, Hesap Makinesi 281 → 249 ms |
+| **Uyarlamalı bekleme** (yedek): iki ardışık UIA okuması aynı olunca devam | Hızlı ekranlarda ~0,3 sn, yavaş yüklenenlerde 1,5 sn'ye kadar bekler |
+| **Döngü koruması** (PandaDive'dan uyarlandı): aynı ekran durumunda aynı eylemler tekrar denenirse model önce not, sonra uyarı alır; üçüncüde görev durur. Ok tuşları gibi ekranı değiştiren meşru tekrarlar etkilenmez | Boşa giden model turlarını keser |
 | **Toplu eylem + aynı turda bitirme** (`verify_text` ekranda varsa ekstra model turu yok) | Görevler 3+ turdan 2 tura indi |
 | Fare süzülmesi 150 → 80 ms, `launch_app` bekleme döngüsü sıkılaştırıldı | Eylem başına ~0,1–0,4 sn |
 
@@ -116,8 +118,11 @@ Model süreleri sağlayıcı yüküne göre dalgalanır; birkaç kez çalıştı
 - **Electron uygulamaları:** İlk sorguda içeriklerini göstermeyebilirler. O durumda ekran görüntüsü yedeği kullanılır.
 - **Yönetici yetkisi:** Yönetici olarak çalışan pencerelere girdi gönderilemez (UIPI).
 - **Pano:** Uzun metin panodan yapıştırılır. Panodaki önceki **metin** geri yüklenir, ama resim gibi diğer biçimler kaybolabilir. Bunu kapatmak için `OPENDIVE_PASTE_MIN=0` yapın.
+- **Piksel bekleme yalnızca birincil ekranı izler**; pencere başka monitördeyse UIA yöntemine düşülür. `OPENDIVE_PIXEL_SETTLE=0` ile tamamen kapatılabilir.
 - **Henüz yok:** sesli komut, çoklu monitörde katman ince ayarı, uzun görevlerde plan ve hafıza, kurulum paketi.
 
-## Lisans
+## Lisans ve teşekkür
 
 [MIT](LICENSE)
+
+Piksel tabanlı bekleme ve döngü koruması fikirleri **[PandaDive by AICodeKing](https://github.com/aicodeking/PandaDive)** projesinden alındı (macOS, Swift). Kod kopyalanmadı; fikirler Python ve Windows (DXGI, UI Automation) için yeniden yazıldı.
